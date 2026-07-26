@@ -1,0 +1,54 @@
+:host {
+	display: block;
+	font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+	color: #0f172a;
+}
+
+.shell {
+	min-height: 100vh;
+	padding: 1.2rem;
+	background: linear-gradient(160deg, #f8fafc 0%, #e2e8f0 100%);
+}
+
+.topbar {
+	max-width: 980px;
+	margin: 0 auto 1rem;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	background: #ffffff;
+	border: 1px solid #cbd5e1;
+	border-radius: 14px;
+	padding: 0.9rem 1rem;
+}
+
+.topbar h1 {
+	margin: 0;
+	font-size: 1.25rem;
+}
+
+nav {
+	display: flex;
+	gap: 0.5rem;
+}
+
+nav a {
+	text-decoration: none;
+	color: #0f172a;
+	border: 1px solid #cbd5e1;
+	border-radius: 999px;
+	padding: 0.35rem 0.75rem;
+	font-weight: 600;
+}
+
+nav a.active {
+	background: #0f766e;
+	color: #ffffff;
+	border-color: #0f766e;
+}
+
+.content {
+	max-width: 980px;
+	margin: 0 auto;
+}

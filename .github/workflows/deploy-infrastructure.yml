@@ -1,0 +1,168 @@
+name: Deploy Infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      aws_region:
+        description: AWS region for deployment
+        required: false
+        default: us-east-1
+        type: string
+      apply:
+        description: Apply terraform changes (false runs plan only)
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches: ["main"]
+    paths:
+      - "infrastructure/**"
+      - ".github/workflows/deploy-infrastructure.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ${{ github.event.inputs.aws_region || 'us-east-1' }}
+  TF_IN_AUTOMATION: true
+  LB_CERTIFICATE_ARN: arn:aws:acm:us-east-1:072754096540:certificate/4b5e7d68-8d5e-49e2-a57f-0a1045800819
+
+concurrency:
+  group: deploy-infrastructure-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  terraform-plan:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infrastructure
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve ECR image URIs
+        id: images
+        shell: bash
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-12)
+          echo "frontend_image=$ACCOUNT_ID.dkr.ecr.${AWS_REGION}.amazonaws.com/frontend-app:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "backend_image=$ACCOUNT_ID.dkr.ecr.${AWS_REGION}.amazonaws.com/backend-app:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Remove stale namespace ownership from state
+        shell: bash
+        run: |
+          set +e
+          for prefix in \
+            kubernetes_manifest.backend_namespace \
+            kubernetes_manifest.frontend_namespace \
+            kubernetes_namespace_v1.backend \
+            kubernetes_namespace_v1.frontend
+          do
+            matches=$(terraform state list | grep -E "^${prefix}(\\[[0-9]+\\])?$" || true)
+            if [ -n "$matches" ]; then
+              while IFS= read -r addr; do
+                [ -n "$addr" ] && terraform state rm "$addr"
+              done <<< "$matches"
+            else
+              echo "No state entries found for ${prefix}, skipping."
+            fi
+          done
+
+      - name: Terraform Format
+        run: terraform fmt --recursive -check
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: |
+          terraform plan -input=false -lock-timeout=10m -out=tfplan \
+            -var="lb_certificate_arn=${{ env.LB_CERTIFICATE_ARN }}" \
+            -var="frontend_image=${{ steps.images.outputs.frontend_image }}" \
+            -var="backend_image=${{ steps.images.outputs.backend_image }}" \
+            -var="deploy_crd_resources=false" \
+            -var="enable_gateway_api=false"
+
+      - name: Upload Terraform Plan Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: infrastructure/tfplan
+
+  terraform-apply:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.apply == 'true'
+    needs: terraform-plan
+    runs-on: ubuntu-latest
+    environment:
+      name: infra-prod
+    defaults:
+      run:
+        working-directory: infrastructure
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve ECR image URIs
+        id: images
+        shell: bash
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-12)
+          echo "frontend_image=$ACCOUNT_ID.dkr.ecr.${AWS_REGION}.amazonaws.com/frontend-app:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "backend_image=$ACCOUNT_ID.dkr.ecr.${AWS_REGION}.amazonaws.com/backend-app:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Remove stale namespace ownership from state
+        shell: bash
+        run: |
+          set +e
+          for prefix in \
+            kubernetes_manifest.backend_namespace \
+            kubernetes_manifest.frontend_namespace \
+            kubernetes_namespace_v1.backend \
+            kubernetes_namespace_v1.frontend
+          do
+            matches=$(terraform state list | grep -E "^${prefix}(\\[[0-9]+\\])?$" || true)
+            if [ -n "$matches" ]; then
+              while IFS= read -r addr; do
+                [ -n "$addr" ] && terraform state rm "$addr"
+              done <<< "$matches"
+            else
+              echo "No state entries found for ${prefix}, skipping."
+            fi
+          done
+
+      - name: Download Terraform Plan Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan
+          path: infrastructure
+
+      - name: Terraform Apply
+        run: terraform apply -input=false -lock-timeout=10m -auto-approve tfplan

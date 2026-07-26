@@ -1,0 +1,13 @@
+<main class="shell">
+  <header class="topbar">
+    <h1>{{ title() }}</h1>
+    <nav>
+      <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Posts</a>
+      <a routerLink="/admin" routerLinkActive="active">Admin</a>
+    </nav>
+  </header>
+
+  <section class="content">
+    <router-outlet />
+  </section>
+</main>
